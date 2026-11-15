@@ -36,8 +36,8 @@ android {
         applicationId = "id.simpatik.posyandu"
         minSdk = 24
         targetSdk = 37
-        versionCode = 43
-        versionName = "1.17.0"
+        versionCode = 44
+        versionName = "1.17.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "PORTAL_API_URL", "\"${nilaiServer("portalApiUrl")}\"")

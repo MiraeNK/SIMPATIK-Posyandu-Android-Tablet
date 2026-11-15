@@ -1281,3 +1281,31 @@ test('server list learned from the server survives a future address change', asy
   assert.equal(await h.app.ujiKoneksiPortal(true), true);
   assert.equal(h.app.registryConfig.portalApi.url, domain);
 });
+
+test('rejected measurements keep the server reason and report it in the heartbeat', async () => {
+  const pending = { id_pengukuran: 'tertahan-1', id_anak: 233, nik: null, tanggal_ukur: '2026-11-14' };
+  const h = harness({
+    SIMPATIK_SESSION: JSON.stringify({ token: 'token-uji' }),
+    SIMPATIK_PENDING_MEASUREMENTS: JSON.stringify([pending]),
+  });
+  h.app.registryConfig.activeProvider = 'portal_api';
+  h.app.registryConfig.portalApi.status = 'API & database siap';
+  h.context.fetch = async () => ({ ok: false, status: 403, json: async () => ({ galat: 'Peran Anda tidak boleh melakukan aksi ini.' }) });
+  assert.equal(await h.app.sinkronkanDataTertunda(), 1, 'data tetap di antrean setelah ditolak');
+  const rincian = h.app.rincianDataTertunda();
+  assert.equal(rincian.length, 1);
+  assert.deepEqual([rincian[0].jenis, rincian[0].id, rincian[0].idAnak, rincian[0].tanggal, rincian[0].status], ['pengukuran', 'tertahan-1', 233, '2026-11-14', 403]);
+  assert.match(rincian[0].galat, /tidak boleh/);
+  assert.match(h.app.alasanTertundaTerakhir(), /tidak boleh/);
+
+  let body;
+  h.context.fetch = async (url, request) => {
+    if (url.endsWith('/heartbeat')) { body = JSON.parse(request.body); return { ok: true }; }
+    return { ok: true, status: 201, json: async () => ({ pengukuran: { id: 9 } }) };
+  };
+  assert.equal(await h.app.kirimHeartbeat(), true);
+  assert.equal(body.rincianTertunda[0].status, 403);
+  assert.equal(await h.app.sinkronkanDataTertunda(), 0);
+  assert.equal(h.app.rincianDataTertunda().length, 0);
+  assert.equal(h.app.alasanTertundaTerakhir(), '', 'alasan dihapus setelah terkirim');
+});

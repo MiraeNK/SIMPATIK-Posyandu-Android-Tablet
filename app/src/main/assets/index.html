@@ -2671,7 +2671,8 @@ const connected = await this.ujiKoneksiPortal(true);
               jenisPerangkat: 'android',
               modeKoneksi: this.informasiKoneksiPortal().mode === 'otomatis' ? 'tidak_diketahui' : this.informasiKoneksiPortal().mode,
               versiAplikasi: this.versiTerpasang() ? 'v' + this.versiTerpasang().versionName : 'tidak diketahui',
-              antreanTertunda: this.totalPendingCount || 0
+              antreanTertunda: this.totalPendingCount || 0,
+              rincianTertunda: this.rincianDataTertunda()
             })
           });
           return response.ok;
@@ -3733,9 +3734,10 @@ const connected = await this.ujiKoneksiPortal(true);
           headers: this.apiHeaders(true),
           body: JSON.stringify({ nik: child.nik, nama: child.nama, tglLahir: child.tglLahir, jk: child.jk, namaOrtu: child.namaOrtu, rt: child.rt })
         });
-        if (!response.ok) throw new Error('Server menolak pendaftaran (HTTP ' + response.status + ')');
+        if (!response.ok) throw await this.galatPenolakanServer(response, 'Server menolak pendaftaran');
         child.syncStatus = 'synced';
         this.persistDaftarAnak();
+        this.catatGalatSinkron('anak:' + this.identitasAnak(child), null);
         return true;
       },
       async sinkronkanAnakTertunda() {
@@ -3745,6 +3747,7 @@ const connected = await this.ujiKoneksiPortal(true);
           try {
             if (await this.sinkronkanSatuAnak(child)) remaining--;
           } catch (error) {
+            this.catatGalatSinkron('anak:' + this.identitasAnak(child), error);
             console.warn('Pendaftaran tetap aman di Android:', error);
           }
         }
@@ -4162,7 +4165,55 @@ const connected = await this.ujiKoneksiPortal(true);
         localStorage.setItem('SIMPATIK_PENDING_MEASUREMENTS', JSON.stringify(pending));
         return { ok: true, action: index >= 0 ? 'updated' : 'inserted', revision: 1 };
       },
+      async galatPenolakanServer(response, awalan) {
+        let alasan = '';
+        try {
+          const body = typeof response.json === 'function' ? await response.json() : {};
+          alasan = body && typeof body.galat === 'string' ? body.galat : '';
+        } catch {}
+        const error = new Error(awalan + ' (HTTP ' + response.status + ')' + (alasan ? ': ' + alasan : ''));
+        error.status = response.status;
+        error.alasan = alasan;
+        return error;
+      },
+      bacaGalatSinkron() {
+        try { return JSON.parse(localStorage.getItem('SIMPATIK_SYNC_GALAT') || '{}') || {}; } catch { return {}; }
+      },
+      // Alasan penolakan terakhir per data tertunda. Dikirim lewat heartbeat
+      // agar admin tahu perangkat mana yang menahan data dan kenapa.
+      catatGalatSinkron(kunci, error) {
+        const semua = this.bacaGalatSinkron();
+        if (error) {
+          semua[kunci] = {
+            status: Number.isInteger(error.status) ? error.status : null,
+            galat: String(error.alasan || error.message || error).slice(0, 200),
+            dicobaPada: new Date().toISOString()
+          };
+        } else {
+          delete semua[kunci];
+        }
+        try { localStorage.setItem('SIMPATIK_SYNC_GALAT', JSON.stringify(semua)); } catch {}
+      },
+      rincianDataTertunda() {
+        const galat = this.bacaGalatSinkron();
+        const angka = nilai => { const n = Number(nilai); return Number.isSafeInteger(n) && n > 0 ? n : null; };
+        const daftar = this.ambilAntreanPengukuran().map(p => {
+          const g = galat['pengukuran:' + p.id_pengukuran] || {};
+          return { jenis: 'pengukuran', id: String(p.id_pengukuran).slice(0, 80), idAnak: angka(p.id_anak), tanggal: p.tanggal_ukur || null, status: g.status || null, galat: g.galat || null, dicobaPada: g.dicobaPada || null };
+        });
+        (this.daftarAnak || []).filter(anak => anak.syncStatus === 'pending').forEach(anak => {
+          const kunci = this.identitasAnak(anak);
+          const g = galat['anak:' + kunci] || {};
+          daftar.push({ jenis: 'anak', id: String(kunci).slice(0, 80), idAnak: angka(String(kunci).replace(/^ANAK-/, '')), tanggal: null, status: g.status || null, galat: g.galat || null, dicobaPada: g.dicobaPada || null });
+        });
+        return daftar.slice(0, 50);
+      },
+      alasanTertundaTerakhir() {
+        const g = Object.values(this.bacaGalatSinkron()).filter(item => item && item.status >= 400 && item.status < 500);
+        return g.length ? g[g.length - 1].galat : '';
+      },
       tandaiTersinkron(payload) {
+        this.catatGalatSinkron('pengukuran:' + payload.id_pengukuran, null);
         try {
           if (window.AndroidBridge && typeof window.AndroidBridge.tandaiPengukuranTersinkron === 'function') {
             window.AndroidBridge.tandaiPengukuranTersinkron(payload.id_pengukuran);
@@ -4194,7 +4245,7 @@ const connected = await this.ujiKoneksiPortal(true);
             this.tandaiTersinkron(payload);
             return { ok: true, susulan: false };
           }
-          throw new Error('Server menolak sinkronisasi (HTTP ' + response.status + ')');
+          throw await this.galatPenolakanServer(response, 'Server menolak sinkronisasi');
         }
         const body = typeof response.json === 'function' ? await response.json().catch(() => ({})) : {};
         const hasil = body.pengukuran || {};
@@ -4239,7 +4290,10 @@ const connected = await this.ujiKoneksiPortal(true);
         this._measurementSync = (async () => {
           for (const payload of this.ambilAntreanPengukuran()) {
             try { await this.sinkronkanSatuPengukuran(payload); }
-            catch (error) { console.warn('Data tetap aman dalam antrean Android:', error); }
+            catch (error) {
+              this.catatGalatSinkron('pengukuran:' + payload.id_pengukuran, error);
+              console.warn('Data tetap aman dalam antrean Android:', error);
+            }
           }
           this.pendingSyncCount = this.ambilAntreanPengukuran().length;
           return this.pendingSyncCount;
@@ -4259,7 +4313,10 @@ const connected = await this.ujiKoneksiPortal(true);
               ? '[Sinkronisasi Selesai]\n\nSemua data pengukuran lokal sudah terkirim. Daftar balita juga telah diperbarui dari server.'
               : '[Antrean Sudah Aman]\n\nTidak ada pengukuran yang menunggu dikirim. Daftar balita belum dapat diperbarui; periksa jaringan lalu coba kembali.');
           } else {
-            alert(`[Belum Tersinkron]\n\n${remaining} data anak atau pengukuran tetap aman di Android dan akan dicoba kembali saat jaringan tersedia.`);
+            const alasan = this.alasanTertundaTerakhir();
+            alert(alasan
+              ? `[Ditolak Server]\n\n${remaining} data anak atau pengukuran tetap aman di Android, tetapi server menolaknya:\n${alasan}\n\nHubungi admin Posyandu; data akan dikirim ulang otomatis setelah masalah diperbaiki.`
+              : `[Belum Tersinkron]\n\n${remaining} data anak atau pengukuran tetap aman di Android dan akan dicoba kembali saat jaringan tersedia.`);
           }
         } catch (error) {
           alert('[Sinkronisasi Tertunda]\n\nData tetap aman di Android. Periksa jaringan lalu coba kembali.');

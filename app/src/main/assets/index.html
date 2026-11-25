@@ -1027,10 +1027,12 @@
             </div>
           </div>
 
-          <button @click="doLogin" class="btn-primary login-submit" :disabled="isLoggingIn" style="width:100%; padding:18px; border-radius:14px; font-size:17px; font-weight:800; box-shadow:0 10px 20px rgba(15,110,68,0.2); display:flex; align-items:center; justify-content:center; gap:10px;">
+          <button @click="doLogin" class="btn-primary login-submit" :disabled="isLoggingIn || loginDetikTersisa > 0" :style="{ opacity: loginDetikTersisa > 0 ? 0.6 : 1 }" style="width:100%; padding:18px; border-radius:14px; font-size:17px; font-weight:800; box-shadow:0 10px 20px rgba(15,110,68,0.2); display:flex; align-items:center; justify-content:center; gap:10px;">
             <i v-if="isLoggingIn" class="ph-bold ph-spinner ph-spin" style="font-size:22px;"></i>
-            <span>{{ isLoggingIn ? 'Memverifikasi ke Server...' : 'Masuk' }}</span>
+            <i v-else-if="loginDetikTersisa > 0" class="ph-bold ph-timer" style="font-size:22px;"></i>
+            <span>{{ isLoggingIn ? 'Memverifikasi ke Server...' : (loginDetikTersisa > 0 ? 'Coba lagi dalam ' + teksTungguLogin(loginDetikTersisa) : 'Masuk') }}</span>
           </button>
+          <p v-if="loginDetikTersisa > 0" style="margin:10px 0 0; font-size:13px; color:#92400e; text-align:center; line-height:1.4;">Login ditahan sementara karena terlalu banyak percobaan. Tunggu hitungan mundur selesai, lalu coba lagi.</p>
           </div>
         </div>
 
@@ -1703,6 +1705,7 @@
         isLoadingSupabase: false,
         cloudSyncStatus: 'Siap',
         isLoggingIn: false,
+        loginDetikTersisa: 0,
         isTestingPortal: false,
         isSyncing: false,
         isClosingSession: false,
@@ -2124,7 +2127,30 @@ const connected = await this.ujiKoneksiPortal(true);
         }
         return id;
       },
+      /** Hitung mundur jeda login dari server; disimpan agar tidak hilang saat aplikasi dibuka ulang. */
+      mulaiTungguLogin(detik, sampai) {
+        const batas = sampai || (Date.now() + Math.min(Math.ceil(detik), 15 * 60) * 1000);
+        try { localStorage.setItem('SIMPATIK_LOGIN_TUNGGU_SAMPAI', String(batas)); } catch (_) {}
+        if (this._timerTungguLogin) clearInterval(this._timerTungguLogin);
+        const perbarui = () => {
+          const sisa = Math.max(0, Math.ceil((batas - Date.now()) / 1000));
+          this.loginDetikTersisa = sisa;
+          if (sisa === 0) {
+            clearInterval(this._timerTungguLogin);
+            this._timerTungguLogin = null;
+            try { localStorage.removeItem('SIMPATIK_LOGIN_TUNGGU_SAMPAI'); } catch (_) {}
+          }
+        };
+        perbarui();
+        this._timerTungguLogin = setInterval(perbarui, 1000);
+      },
+      teksTungguLogin(detik) {
+        if (detik < 60) return detik + ' detik';
+        const m = Math.floor(detik / 60), s = detik % 60;
+        return m + ':' + String(s).padStart(2, '0') + ' menit';
+      },
       async doLogin() {
+        if (this.loginDetikTersisa > 0) return;
         const u = (this.loginData.username || '').trim().toLowerCase();
         const p = this.loginData.password || '';
 
@@ -2176,12 +2202,21 @@ const connected = await this.ujiKoneksiPortal(true);
             return;
           } else {
             let errMsg = "Nama pengguna atau kata sandi yang Anda masukkan salah.";
+            let errJson = {};
             try {
-              const errJson = await res.json();
+              errJson = (await res.json()) || {};
               if (errJson.galat || errJson.msg) errMsg = errJson.galat || errJson.msg;
             } catch(e) {}
+            // Kontrak pembatas percobaan masuk server (docs/api/api-contract.md 3.1):
+            // 401/429 membawa tungguDetik; 429 menambah jaringan:true bila yang
+            // ditahan alamat IP, bukan akun.
+            const tunggu = Number(errJson.tungguDetik);
+            if (Number.isFinite(tunggu) && tunggu > 0) this.mulaiTungguLogin(tunggu);
             if (res.status === 429) {
-              alert("[Login Ditahan Sementara]\n\n" + errMsg + "\n\nCoba lagi setelah waktu tunggu berakhir. Percobaan dari tablet lain di jaringan yang sama dihitung terpisah.");
+              const cakupan = errJson.jaringan
+                ? "Penahanan ini berlaku untuk semua perangkat di jaringan (Wi-Fi/hotspot) ini. Hindari mencoba berulang dari tablet lain."
+                : "Penahanan ini hanya untuk akun ini. Tablet yang sebelumnya pernah berhasil masuk dengan akun ini tidak ikut tertahan.";
+              alert("[Login Ditahan Sementara]\n\n" + errMsg + "\n\n" + cakupan + "\n\nTombol Masuk aktif kembali setelah hitungan mundur selesai.");
             } else if (res.status === 401) {
               alert("[Verifikasi Login Gagal]\n\n" + errMsg + "\n\nPeriksa kembali nama pengguna dan kata sandi, termasuk huruf besar/kecil dan spasi di dalam kata sandi.");
             } else {
@@ -4398,6 +4433,12 @@ const connected = await this.ujiKoneksiPortal(true);
     },
     mounted() {
       window.__simpatikApp = this;
+      // Lanjutkan hitung mundur jeda login bila aplikasi ditutup saat masih ditahan.
+      try {
+        const sampai = Number(localStorage.getItem('SIMPATIK_LOGIN_TUNGGU_SAMPAI'));
+        if (Number.isFinite(sampai) && sampai > Date.now()) this.mulaiTungguLogin(0, Math.min(sampai, Date.now() + 15 * 60 * 1000));
+        else localStorage.removeItem('SIMPATIK_LOGIN_TUNGGU_SAMPAI');
+      } catch (_) {}
 
       // Pasang handler tombol back hardware/gesture Android
       window.handleAndroidBack = () => this.handleAndroidBack();

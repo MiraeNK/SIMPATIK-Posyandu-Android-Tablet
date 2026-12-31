@@ -1,3 +1,9 @@
+# 1.17.5 (48) — 31 Desember 2026
+
+- Alamat server utama dialihkan ke `https://simpatik-polman-bandung.id/api/v1` dengan kunci `PORTAL_DEPLOYMENT` baru (`simpatik-polman-bandung-2026-12-30`) agar perangkat lama otomatis bermigrasi tanpa logout atau menghapus data offline.
+- Pemeriksaan dan unduhan pembaruan APK (`periksaPembaruan` / `mulaiPembaruan`) kini memprioritaskan server cadangan/maintenance bawaan (`PORTAL_API_CADANGAN`) sebelum fallback ke server aktif/utama.
+- Pembaruan wajib diterbitkan via server cadangan (`minVersionCode: 48`) agar perangkat operasional langsung berpindah dari alamat lama.
+
 # 1.16.1 (41) — 13 November 2026
 
 - Server kembar dengan domain tetap menjadi server cadangan bawaan. Bila server utama tidak terjangkau, aplikasi berpindah otomatis tanpa logout.

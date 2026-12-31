@@ -7,6 +7,7 @@ const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/index.html'), 'utf8');
 // Di luar APK, alamat bawaan memakai contoh; alamat sungguhan disuntikkan saat build.
 const portalApiBawaan = html.match(/const PORTAL_API_CONTOH = '([^']+)'/)[1];
+const portalDeployment = html.match(/const PORTAL_DEPLOYMENT = '([^']+)'/)[1];
 function harness(initialStorage = {}) {
   const storage = new Map(Object.entries(initialStorage));
   const alerts = [];
@@ -804,7 +805,7 @@ test('VM deployment migrates the saved laptop API without deleting session or of
   const h = harness(saved);
   assert.equal(h.app.registryConfig.portalApi.url, portalApiBawaan);
   assert.equal(h.app.registryConfig.connectionMode, 'online');
-  assert.equal(h.app.registryConfig.portalDeployment, 'vm-2026-10-23');
+  assert.equal(h.app.registryConfig.portalDeployment, portalDeployment);
   assert.equal(h.storage.get('SIMPATIK_SESSION'), saved.SIMPATIK_SESSION);
   assert.equal(h.app.daftarAnak[0].syncStatus, 'pending');
   const ulang = harness({SIMPATIK_REGISTRY_CONFIG:JSON.stringify({...h.app.registryConfig,portalApi:{url:'https://operator.example/api/v1'}})});
@@ -1069,6 +1070,7 @@ test('switching KB to NO discards the typed KB type', () => {
 test('age falls back to birth date when the roster has no month count', () => {
   const h = harness();
   const lahir = new Date(h.app.tanggalHariIniISO + 'T00:00:00');
+  lahir.setDate(1);
   lahir.setMonth(lahir.getMonth() - 3);
   const iso = lahir.getFullYear() + '-' + String(lahir.getMonth() + 1).padStart(2, '0') + '-' + String(lahir.getDate()).padStart(2, '0');
   assert.equal(h.app.umurBulanAnak({ tglLahir: iso }), 3);
@@ -1232,6 +1234,33 @@ test('no prompt when the APK is already current or when running outside Android'
   const browser = harness();
   browser.context.fetch = async () => { throw new Error('tidak boleh memanggil server'); };
   assert.equal(await browser.app.periksaPembaruan(), null);
+});
+
+test('updates check and download from backup server before primary server', async () => {
+  const h = harness();
+  const utama = 'https://utama.simpatik.example/api/v1';
+  const backup = 'https://backup.simpatik.example/api/v1';
+  const calls = [];
+  const fetched = [];
+  h.app.registryConfig.portalApi.url = utama;
+  h.context.window.AndroidBridge = {
+    versiAplikasi: () => JSON.stringify({ versionCode: 35, versionName: '1.13.1' }),
+    daftarServerBawaan: () => JSON.stringify([utama, backup]),
+    unduhPembaruan: (url, sha, code) => { calls.push({ url, sha, code }); return '{"ok":true}'; },
+    batalkanPembaruan: () => {},
+  };
+  h.context.fetch = async url => {
+    fetched.push(url);
+    if (url.startsWith(backup)) {
+      return { ok: true, status: 200, json: async () => RILIS };
+    }
+    return { ok: false, status: 404, json: async () => ({ galat: 'Belum ada rilis' }) };
+  };
+  assert.equal(await h.app.periksaPembaruan(), true);
+  assert.equal(fetched[0], backup + '/aplikasi/versi');
+  assert.equal(h.app.pembaruan.terbuka, true);
+  assert.equal(h.app.mulaiPembaruan(), true);
+  assert.equal(calls[0].url, backup + RILIS.unduh);
 });
 
 test('connection fails over to a healthy twin server and keeps the session', async () => {

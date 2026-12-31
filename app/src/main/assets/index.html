@@ -1665,7 +1665,7 @@
     } catch (_) {}
     return PORTAL_API_CONTOH;
   })();
-  const PORTAL_DEPLOYMENT = 'utama-tetap-2026-12-03';
+  const PORTAL_DEPLOYMENT = 'simpatik-polman-bandung-2026-12-30';
   const { createApp } = Vue;
 
   window.vm = createApp({
@@ -1812,7 +1812,7 @@
         // State Form Pengukuran
         formVals: { bb: '', pb: '', lila: '', lika: '' },
         formCatatanKhusus: '',
-        pembaruan: { info: null, terpasang: null, terbuka: false, wajib: false, tahap: '', persen: 0, diterima: 0, pesan: '' },
+        pembaruan: { info: null, sumber: '', terpasang: null, terbuka: false, wajib: false, tahap: '', persen: 0, diterima: 0, pesan: '' },
         formTambahanSumber: { lila: '', lika: '' },
         formTambahanPerluUkur: { lila: '', lika: '' },
         formTambahanDiwariskan: { lila: false, lika: false },
@@ -3310,32 +3310,53 @@ const connected = await this.ujiKoneksiPortal(true);
         const n = Number(byte) || 0;
         return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB';
       },
+      // Prioritaskan server cadangan/maintenance (di luar utama) untuk cek & unduh pembaruan APK.
+      daftarServerPembaruan() {
+        let dariBuild = [];
+        try {
+          if (typeof window.AndroidBridge?.daftarServerBawaan === 'function') {
+            dariBuild = JSON.parse(window.AndroidBridge.daftarServerBawaan());
+          }
+        } catch (_) {}
+        const buildValid = (Array.isArray(dariBuild) ? dariBuild : [])
+          .map(alamat => this.normalisasiAlamatServer(alamat))
+          .filter(Boolean);
+        const cadangan = buildValid.slice(1);
+        const aktif = this.normalisasiAlamatServer(this.normalisasiAlamatPortal());
+        const kandidat = [...cadangan, aktif, ...buildValid, ...this.daftarServerKandidat()]
+          .map(alamat => this.normalisasiAlamatServer(alamat))
+          .filter(Boolean);
+        return [...new Set(kandidat)];
+      },
       async periksaPembaruan() {
         const terpasang = this.versiTerpasang();
         // Hanya APK yang dapat memasang pembaruan; jangan ganggu saat proses berjalan.
         if (!terpasang || ['mengunduh', 'memeriksa', 'izin', 'memasang'].includes(this.pembaruan.tahap)) return null;
-        try {
-          const response = await this.fetchDenganBatas(this.normalisasiAlamatPortal() + '/aplikasi/versi', {
-            headers: { 'ngrok-skip-browser-warning': 'true' }
-          });
-          if (!response.ok) return null;
-          const info = await response.json();
-          const kode = Number(info.versionCode);
-          if (!Number.isSafeInteger(kode) || !info.unduh || !/^[a-f0-9]{64}$/.test(String(info.sha256 || ''))) return null;
-          if (kode <= terpasang.versionCode) {
-            this.pembaruan.terbuka = false;
-            return false;
+        for (const sumber of this.daftarServerPembaruan()) {
+          try {
+            const response = await this.fetchDenganBatas(sumber + '/aplikasi/versi', {
+              headers: { 'ngrok-skip-browser-warning': 'true' }
+            });
+            if (!response.ok) continue;
+            const info = await response.json();
+            const kode = Number(info.versionCode);
+            if (!Number.isSafeInteger(kode) || !info.unduh || !/^[a-f0-9]{64}$/.test(String(info.sha256 || ''))) continue;
+            if (kode <= terpasang.versionCode) {
+              this.pembaruan.terbuka = false;
+              return false;
+            }
+            const wajib = terpasang.versionCode < Number(info.minVersionCode || 0);
+            let ditunda = 0;
+            try { ditunda = Number(JSON.parse(localStorage.getItem('SIMPATIK_PEMBARUAN_DITUNDA') || 'null')?.[kode] || 0); } catch (_) {}
+            const masihDitunda = !wajib && Date.now() - ditunda < 6 * 3600 * 1000;
+            Object.assign(this.pembaruan, { info, sumber, terpasang, wajib });
+            if (!masihDitunda) this.pembaruan.terbuka = true;
+            return true;
+          } catch (error) {
+            continue;
           }
-          const wajib = terpasang.versionCode < Number(info.minVersionCode || 0);
-          let ditunda = 0;
-          try { ditunda = Number(JSON.parse(localStorage.getItem('SIMPATIK_PEMBARUAN_DITUNDA') || 'null')?.[kode] || 0); } catch (_) {}
-          const masihDitunda = !wajib && Date.now() - ditunda < 6 * 3600 * 1000;
-          Object.assign(this.pembaruan, { info, terpasang, wajib });
-          if (!masihDitunda) this.pembaruan.terbuka = true;
-          return true;
-        } catch (error) {
-          return null;
         }
+        return null;
       },
       tundaPembaruan() {
         if (this.pembaruan.wajib) return;
@@ -3347,7 +3368,8 @@ const connected = await this.ujiKoneksiPortal(true);
       mulaiPembaruan() {
         const info = this.pembaruan.info;
         if (!info || typeof window.AndroidBridge?.unduhPembaruan !== 'function') return false;
-        const url = this.normalisasiAlamatPortal() + info.unduh;
+        const sumber = this.normalisasiAlamatServer(this.pembaruan.sumber) || this.normalisasiAlamatPortal();
+        const url = sumber + info.unduh;
         Object.assign(this.pembaruan, { tahap: 'mengunduh', persen: 0, diterima: 0, pesan: '' });
         const hasil = JSON.parse(window.AndroidBridge.unduhPembaruan(url, info.sha256, Number(info.versionCode)));
         if (!hasil.ok) Object.assign(this.pembaruan, { tahap: 'gagal', pesan: hasil.error || 'Pembaruan tidak dapat dimulai.' });
